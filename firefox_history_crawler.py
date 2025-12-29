@@ -10,10 +10,14 @@ from dataclasses import dataclass
 from urllib.parse import parse_qs, urlparse
 import json
 
+import warnings
 import aiohttp
 import pandas as pd
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, XMLParsedAsHTMLWarning
 from tqdm import tqdm
+
+# Suppress XML parsing warning (HTML parser works fine for our use case)
+warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)
 
 CONFIG = {
   # Firefox profile - will auto-detect if not specified
@@ -1616,11 +1620,14 @@ class AsyncHistoryCrawler:
         urls_with_indices = [(idx, df.at[idx, url_column]) for idx in batch_indices]
         
         results = await self.crawl_batch(session, urls_with_indices, pbar)
-        
+
         for idx, data in results:
           for key, value in data.items():
             df.at[idx, key] = value
-            
+
+        # Update progress bar description with error count
+        pbar.set_description(f"Crawling URLs (errors: {self.stats['errors']:,})")
+
         processed += len(results)
         if processed - last_checkpoint >= checkpoint_interval:
           df.to_pickle(checkpoint_file)
