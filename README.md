@@ -1,4 +1,4 @@
-# 🦊 Firefox History Crawler
+# 🦊 Firefox History Crawler for macOS
 
 > *"What did I even do on the internet last year?"* — You, probably
 
@@ -36,7 +36,7 @@ A cozy little Python script that digs through your Firefox browsing history, cra
 
 ```bash
 # You'll need these friends
-pip install aiohttp pandas beautifulsoup4 lxml tqdm
+pip install aiohttp pandas beautifulsoup4 lxml tqd
 ```
 
 ### Run it!
