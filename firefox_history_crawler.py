@@ -32,6 +32,14 @@ CONFIG = {
   'exclude_domains': [
     'localhost',
     '127.0.0.1',
+  ],
+  'skip_crawl_domains': [
+    'google.com',
+    'www.google.com',
+    'mail.google.com',
+    'docs.google.com',
+    'drive.google.com',
+    'calendar.google.com',
   ]
 }
 
@@ -54,9 +62,6 @@ def find_firefox_profile() -> str:
   Auto-detect the default profile directory on macOS.
   TODO: Add support for Windows and Linux.
   """
-  # Create output directory if it doesn't exist
-  os.makedirs(OUTPUT_DIR, exist_ok=True)
-
   # Check if user provided a custom path (manual override)
   if CONFIG['firefox_profile_path']:
     return CONFIG['firefox_profile_path']
@@ -89,16 +94,22 @@ def load_firefox_history(profile_path: str = None) -> pd.DataFrame:
   
   print(f"Reading Firefox history from:\n{places_db}")
   print()
-  
+
   # Copy the database to a temp location to avoid locks (if Firefox is open)
   temp_db = os.path.join(OUTPUT_DIR, 'places_temp.sqlite')
+  print("[DEBUG] Attempting to copy database...")
   try:
     # Use SQLite backup API for safe copy (handles active database better than file copy)
+    print("[DEBUG] Connecting to source database...")
     source_conn = sqlite3.connect(places_db)
+    print("[DEBUG] Connecting to destination database...")
     dest_conn = sqlite3.connect(temp_db)
+    print("[DEBUG] Starting backup...")
     source_conn.backup(dest_conn)
+    print("[DEBUG] Backup complete, closing connections...")
     source_conn.close()
     dest_conn.close()
+    print("[DEBUG] Database copy successful")
   except (sqlite3.OperationalError, PermissionError) as e:
     print(f"  Warning: SQLite backup failed ({e}), trying file copy...")
     try:
@@ -111,7 +122,9 @@ def load_firefox_history(profile_path: str = None) -> pd.DataFrame:
 
   try:
     # Connect to the copied database
+    print("[DEBUG] Connecting to temp database...")
     conn = sqlite3.connect(temp_db)
+    print("[DEBUG] Running SQL query...")
     # Query to extract history data
     query = """
       SELECT
@@ -134,10 +147,13 @@ def load_firefox_history(profile_path: str = None) -> pd.DataFrame:
     """
     # Read results into a DataFrame
     df = pd.read_sql_query(query, conn, params=(CONFIG["min_visit_count"],))
+    print(f"[DEBUG] Query complete, got {len(df)} rows")
     # Close the connection
     conn.close()
-    
+    print("[DEBUG] Connection closed")
+
     # Convert Firefox timestamps (microseconds since epoch) to datetime
+    print("[DEBUG] Converting timestamps...")
     df["last_visit"] = pd.to_datetime(df["last_visit_date"] / 1_000_000, unit='s', utc=True)
     df["last_visit"] = df["last_visit"].dt.tz_convert('America/Chicago') # convert to local time
     df["first_visit"] = pd.to_datetime(df["first_visit_date"] / 1_000_000, unit='s', utc=True)
@@ -243,6 +259,113 @@ class ParsedSocialURL:
   title_hint: str | None
   extra: dict
 
+def parse_google_url(_url: str, parsed: urlparse) -> ParsedSocialURL:
+  '''Parse Google URL to extract search queries, image searches, maps, email, docs, etc.'''
+  path = parsed.path
+  query = parse_qs(parsed.query)
+  domain = parsed.netloc.lower()
+
+  # Gmail: mail.google.com
+  if 'mail.google.com' in domain:
+    return ParsedSocialURL(
+      platform='google',
+      content_type='email',
+      content_id=None,
+      author=None,
+      title_hint=None,
+      extra={}
+    )
+
+  # Google Docs/Sheets/Slides/Forms
+  if 'docs.google.com' in domain:
+    doc_types = {
+      '/document/': 'doc',
+      '/spreadsheets/': 'sheet',
+      '/presentation/': 'slides',
+      '/forms/': 'form',
+    }
+    for pattern, doc_type in doc_types.items():
+      if pattern in path:
+        doc_id = path.split('/d/')[1].split('/')[0] if '/d/' in path else None
+        return ParsedSocialURL(
+          platform='google',
+          content_type=doc_type,
+          content_id=doc_id,
+          author=None,
+          title_hint=None,
+          extra={}
+        )
+
+  # Google Drive
+  if 'drive.google.com' in domain:
+    return ParsedSocialURL(
+      platform='google',
+      content_type='drive',
+      content_id=None,
+      author=None,
+      title_hint=None,
+      extra={}
+    )
+
+  # Google Calendar
+  if 'calendar.google.com' in domain:
+    return ParsedSocialURL(
+      platform='google',
+      content_type='calendar',
+      content_id=None,
+      author=None,
+      title_hint=None,
+      extra={}
+    )
+
+  # Standard search: google.com/search?q=QUERY
+  if '/search' in path and 'q' in query:
+    search_query = query['q'][0]
+    
+    # Detect search type from tbm parameter
+    tbm = query.get('tbm', [None])[0]
+    search_types = {
+      'isch': 'image_search',
+      'vid': 'video_search',
+      'nws': 'news_search',
+      'shop': 'shopping_search',
+      'bks': 'books_search',
+    }
+    content_type = search_types.get(tbm, 'search')
+    
+    return ParsedSocialURL(
+      platform='google',
+      content_type=content_type,
+      content_id=None,
+      author=None,
+      title_hint=search_query,
+      extra={'tbm': tbm} if tbm else {}
+    )
+
+  # Maps: google.com/maps?q=PLACE or /maps/place/PLACE
+  if '/maps' in path:
+    place = query.get('q', [None])[0]
+    if not place and '/place/' in path:
+      place = path.split('/place/')[1].split('/')[0].replace('+', ' ')
+    return ParsedSocialURL(
+      platform='google',
+      content_type='maps',
+      content_id=None,
+      author=None,
+      title_hint=place,
+      extra={}
+    )
+
+  # Fallback
+  return ParsedSocialURL(
+    platform='google',
+    content_type='other',
+    content_id=None,
+    author=None,
+    title_hint=None,
+    extra={'path': path}
+  )
+  
 
 def parse_youtube_url(_url: str, parsed: urlparse) -> ParsedSocialURL:
   '''Parse YouTube URLs to extract videos and shorts, video IDs, playlist IDs, channel IDs, and search queries.'''
@@ -1226,6 +1349,13 @@ class AsyncHistoryCrawler:
     else:
       self.stats['regular_urls'] += 1
   
+    # Check if we should skip fetching for specified URLs and return empty result
+    skip_domains = CONFIG['skip_crawl_domains']
+    if any(skip_domain in domain for skip_domain in skip_domains):
+      result['fetch_error'] = None
+      self.stats['success'] += 1
+      return (idx, result)
+    
     # Now fetch the page
     await self.wait_for_domain(domain)
     headers = {
